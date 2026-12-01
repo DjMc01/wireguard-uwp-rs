@@ -1,8 +1,8 @@
-name: Mise à jour auto
+name: Mise à jour et release
 
 on:
   schedule:
-    - cron: "17 5 * * *"   # tous les jours, heure UTC
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ jobs:
   build:
     runs-on: windows-latest
     outputs:
-      changed: ${{ steps.diff.outputs.changed }}
+      changed: ${{ steps.pack.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,45 +26,81 @@ jobs:
         with:
           tool: cargo-edit
 
-      - name: Mettre à jour
-        run: |
-          cargo upgrade --incompatible allow --package boringtun
-          cargo update
-
-      - name: Détecter les changements
-        id: diff
+      - name: Essayer les mises à jour
         shell: pwsh
         run: |
-          git add -u
-          git diff --cached --binary --output=update.patch
-          $changed = ((Get-Item update.patch).Length -gt 0).ToString().ToLower()
-          "changed=$changed" >> $env:GITHUB_OUTPUT
+          function Essayer($nom, [scriptblock]$maj) {
+            Write-Host "::group::$nom"
+            & $maj
+            $ok = $LASTEXITCODE -eq 0
+            if ($ok) { cargo build --release; $ok = $LASTEXITCODE -eq 0 }
+            if ($ok) { git add -u } else { git checkout -- . }
+            Write-Host "::endgroup::"
+            if (-not $ok) { Write-Host "::warning::$nom : mise à jour ignorée" }
+          }
 
-      - name: Compiler
-        if: steps.diff.outputs.changed == 'true'
+          Essayer "compatibles" { cargo update }
+
+          $groupes = "boringtun", "quick-xml", "base64", "ipnetwork", "serde",
+                     "serde_with", "win_etw_macros win_etw_provider", "windows"
+          foreach ($g in $groupes) {
+            $options = $g.Split(" ") | ForEach-Object { "--package"; $_ }
+            Essayer $g { cargo upgrade --incompatible allow @options }
+          }
+          exit 0
+
+      - name: Compilation finale
         run: cargo build --release --locked
 
-      - name: Assembler le paquet
-        if: steps.diff.outputs.changed == 'true'
+      - name: Préparer les fichiers
+        id: pack
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item appx/* dist -Recurse
-          Copy-Item target/release/*.exe, target/release/*.dll dist
+          New-Item -ItemType Directory -Force out/dist | Out-Null
+          Copy-Item appx/* out/dist -Recurse
+          Copy-Item target/release/*.exe, target/release/*.dll out/dist
+          Compress-Archive out/dist/* out/wireguard-uwp-x64.zip
+          git diff --cached --binary --output=out/update.patch
+          $changed = ((Get-Item out/update.patch).Length -gt 0).ToString().ToLower()
+          "changed=$changed" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@v4
-        if: steps.diff.outputs.changed == 'true'
         with:
-          name: wireguard-uwp-x64
-          path: dist/
-          if-no-files-found: error
+          name: resultat
+          path: |
+            out/wireguard-uwp-x64.zip
+            out/update.patch
 
-      - uses: actions/upload-artifact@v4
-        if: steps.diff.outputs.changed == 'true'
-        with:
-          name: patch
-          path: update.patch
-
-  push:
+  release:
     needs: build
-    if: needs.build.outputs.changed
+    if: needs.build.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: resultat
+          path: ${{ runner.temp }}/out
+
+      - name: Commit et push
+        if: needs.build.outputs.changed == 'true'
+        run: |
+          git apply --index "$RUNNER_TEMP/out/update.patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: mise à jour des dépendances"
+          git push
+
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" \
+            "$RUNNER_TEMP/out/wireguard-uwp-x64.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "Build ${{ github.run_number }}" \
+            --notes "Compilé automatiquement. Connexion VPN non testée."
