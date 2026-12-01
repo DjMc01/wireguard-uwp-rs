@@ -1,0 +1,70 @@
+name: Mise à jour auto
+
+on:
+  schedule:
+    - cron: "17 5 * * *"   # tous les jours, heure UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: update
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-edit
+
+      - name: Mettre à jour
+        run: |
+          cargo upgrade --incompatible allow --package boringtun
+          cargo update
+
+      - name: Détecter les changements
+        id: diff
+        shell: pwsh
+        run: |
+          git add -u
+          git diff --cached --binary --output=update.patch
+          $changed = ((Get-Item update.patch).Length -gt 0).ToString().ToLower()
+          "changed=$changed" >> $env:GITHUB_OUTPUT
+
+      - name: Compiler
+        if: steps.diff.outputs.changed == 'true'
+        run: cargo build --release --locked
+
+      - name: Assembler le paquet
+        if: steps.diff.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item appx/* dist -Recurse
+          Copy-Item target/release/*.exe, target/release/*.dll dist
+
+      - uses: actions/upload-artifact@v4
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: wireguard-uwp-x64
+          path: dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: patch
+          path: update.patch
+
+  push:
+    needs: build
+    if: needs.build.outputs.changed
