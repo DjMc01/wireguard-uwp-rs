@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 base64 = "0.23"
 boringtun = "0.7.1"
-ipnetwork = { version = "0.18", features = ["serde"] }
+ipnetwork = { version = "0.21", features = ["serde"] }
 quick-xml = { version = "0.42", features = ["serialize"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_with = "3.25"
