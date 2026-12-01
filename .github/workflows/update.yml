@@ -16,7 +16,7 @@ jobs:
     outputs:
       changed: ${{ steps.pack.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
@@ -42,7 +42,7 @@ jobs:
           Essayer "compatibles" { cargo update }
 
           $groupes = "boringtun", "quick-xml", "base64", "ipnetwork", "serde",
-                     "serde_with", "win_etw_macros win_etw_provider", "windows"
+                     "serde_with", "win_etw_macros win_etw_provider"
           foreach ($g in $groupes) {
             $options = $g.Split(" ") | ForEach-Object { "--package"; $_ }
             Essayer $g { cargo upgrade --incompatible allow @options }
@@ -64,7 +64,7 @@ jobs:
           $changed = ((Get-Item out/update.patch).Length -gt 0).ToString().ToLower()
           "changed=$changed" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: resultat
           path: |
@@ -78,9 +78,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: resultat
           path: ${{ runner.temp }}/out
