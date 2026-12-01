@@ -1,6 +1,6 @@
 //! Our implementation of `IVpnPlugIn` which is the bulk of the UWP VPN plugin.
 
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 
 use boringtun::noise::{Tunn, TunnResult};
@@ -74,8 +74,8 @@ impl VpnPlugin {
             }
         };
 
-        let static_private = Arc::new(wg_config.interface.private_key);
-        let peer_static_public = Arc::new(wg_config.peer.public_key);
+        let static_private = wg_config.interface.private_key;
+        let peer_static_public = wg_config.peer.public_key;
         let persistent_keepalive = wg_config.peer.persistent_keepalive;
         let preshared_key = wg_config.peer.preshared_key;
 
@@ -190,16 +190,14 @@ impl VpnPlugin {
         namespace_assignment.SetNamespaceList(Vector::new(namespaces))?;
 
         // Create WG tunnel object
-        let tunn = Tunn::new(
+        let tunn = Box::new(Tunn::new(
             static_private,
             peer_static_public,
             preshared_key,
             persistent_keepalive,
             0,    // Peer index. we only have one peer
             None, // TODO: No rate limiter
-        )
-        // TODO: is E_UNEXPECTED the right error here?
-        .map_err(|e| Error::new(E_UNEXPECTED, e.into()))?;
+        ));
 
         // Stuff it into our inner state
         // Just forget the previous tunn state and start over (if one exists at all)
@@ -284,9 +282,9 @@ impl VpnPlugin {
             .as_ref()
             .ok_or(Error::from(E_UNEXPECTED))?;
 
-        let inner = self.inner.read().unwrap();
-        let tunn = if let Some(tunn) = &inner.tunn {
-            &**tunn
+        let mut inner = self.inner.write().unwrap();
+        let tunn = if let Some(tunn) = &mut inner.tunn {
+            &mut **tunn
         } else {
             // We haven't initalized tunn yet, just return
             return Ok(());
@@ -357,7 +355,6 @@ impl VpnPlugin {
             if let TunnResult::WriteToNetwork(packet) = res {
                 // Packet was encap'd successfully, make sure to update length on the WinRT side
                 let new_len = u32::try_from(packet.len()).map_err(|_| Error::from(E_BOUNDS))?;
-                drop(packet);
                 encapPacket.Buffer()?.SetLength(new_len)?;
 
                 // Now, tack it onto `encapsulatedPackets` to send to remote endpoint
@@ -436,9 +433,9 @@ impl VpnPlugin {
             .ok_or(Error::from(E_UNEXPECTED))?;
         let controlPackets = controlPackets.as_ref().ok_or(Error::from(E_UNEXPECTED))?;
 
-        let inner = self.inner.read().unwrap();
-        let tunn = if let Some(tunn) = &inner.tunn {
-            &**tunn
+        let mut inner = self.inner.write().unwrap();
+        let tunn = if let Some(tunn) = &mut inner.tunn {
+            &mut **tunn
         } else {
             // We haven't initalized tunn yet, just return
             return Ok(());
@@ -474,7 +471,6 @@ impl VpnPlugin {
             TunnResult::WriteToNetwork(packet) => {
                 // Make sure to update length on WinRT buffer
                 let new_len = u32::try_from(packet.len()).map_err(|_| Error::from(E_BOUNDS))?;
-                drop(packet);
 
                 // TODO: technically, we really should've used `GetVpnSendPacketBuffer` for this
                 //       buffer but boringtun doesn't really have a way to know in advance if it'll
@@ -497,7 +493,6 @@ impl VpnPlugin {
                         // Make sure to update length on WinRT buffer
                         let new_len =
                             u32::try_from(packet.len()).map_err(|_| Error::from(E_BOUNDS))?;
-                        drop(packet);
                         controlPacket.Buffer()?.SetLength(new_len)?;
                         controlPackets.Append(controlPacket)?;
                     } else {
@@ -509,10 +504,18 @@ impl VpnPlugin {
             }
 
             // Successfully decapsulated data packet
-            TunnResult::WriteToTunnelV4(packet, _) | TunnResult::WriteToTunnelV6(packet, _) => {
+            TunnResult::WriteToTunnelV4(packet, _) => {
                 // Make sure to update length on WinRT buffer
                 let new_len = u32::try_from(packet.len()).map_err(|_| Error::from(E_BOUNDS))?;
-                drop(packet);
+                decapPacket.Buffer()?.SetLength(new_len)?;
+
+                // Tack onto `decapsulatedPackets` to inject into VPN interface
+                decapsulatedPackets.Append(decapPacket)?;
+            }
+
+            TunnResult::WriteToTunnelV6(packet, _) => {
+                // Make sure to update length on WinRT buffer
+                let new_len = u32::try_from(packet.len()).map_err(|_| Error::from(E_BOUNDS))?;
                 decapPacket.Buffer()?.SetLength(new_len)?;
 
                 // Tack onto `decapsulatedPackets` to inject into VPN interface
@@ -536,9 +539,9 @@ impl VpnPlugin {
     ) -> Result<()> {
         let channel = channel.as_ref().ok_or(Error::from(E_UNEXPECTED))?;
 
-        let inner = self.inner.read().unwrap();
-        let tunn = if let Some(tunn) = &inner.tunn {
-            &**tunn
+        let mut inner = self.inner.write().unwrap();
+        let tunn = if let Some(tunn) = &mut inner.tunn {
+            &mut **tunn
         } else {
             // We haven't initalized tunn yet, just return
             return Ok(());
@@ -571,7 +574,6 @@ impl VpnPlugin {
             TunnResult::WriteToNetwork(packet) => {
                 // Make sure to update length on WinRT buffer
                 let new_len = u32::try_from(packet.len()).map_err(|_| Error::from(E_BOUNDS))?;
-                drop(packet);
                 kaPacket.Buffer()?.SetLength(new_len)?;
 
                 self.etw_logger.keepalive(None, new_len);
