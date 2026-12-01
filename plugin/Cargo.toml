@@ -9,12 +9,12 @@ description = "WireGuard UWP VPN plugin."
 crate-type = ["cdylib"]
 
 [dependencies]
-base64 = "0.13"
+base64 = "0.23"
 boringtun = "0.3"
 ipnetwork = "0.18"
-quick-xml = { version = "0.22", features = ["serialize"] }
+quick-xml = { version = "0.42", features = ["serialize"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_with = "1.11"
+serde_with = "3.25"
 win_etw_macros = "0.1"
 win_etw_provider = "0.1"
 
